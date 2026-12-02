@@ -1578,6 +1578,21 @@ class DiscussChannel(models.Model):
             }
         )
         sub_channel.add_members(partner_ids=(self.env.user.partner_id | message.author_id).ids, post_joined_message=False)
+        if message:
+            Store(bus_channel=self).add(
+                message,
+                {
+                    "linkedSubChannel": Store.One(
+                        sub_channel,
+                        [
+                            "last_interest_dt",
+                            "name",
+                            Store.One("parent_channel_id", [], as_thread=True),
+                        ],
+                        as_thread=True,
+                    ),
+                },
+            ).bus_send()
         notification = (
             Markup('<div class="o_mail_notification">%s</div>')
             % _(

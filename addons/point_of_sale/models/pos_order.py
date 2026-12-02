@@ -1056,6 +1056,7 @@ class PosOrder(models.Model):
         if self.picking_ids.ids:
             stock_moves = self.env['stock.move'].sudo().search([
                 ('picking_id', 'in', self.picking_ids.ids),
+                ('product_id.is_storable', '=', True),
                 ('product_id.valuation', '=', 'real_time'),
             ])
             for stock_move in stock_moves:
@@ -1400,6 +1401,7 @@ class PosOrder(models.Model):
             'is_total_cost_computed': False,
             'is_refund': True,
             'tracking_number': tracking_number,
+            'to_invoice': bool(self.account_move),
         }
 
     def _prepare_mail_values(self, email, ticket, basic_ticket):
@@ -1551,9 +1553,8 @@ class PosOrder(models.Model):
             '&',
             ('state', '!=', 'draft'),
             ('is_refund', '=', True),
-            ('config_id', 'in', [config_id] + pos_config.trusted_config_ids.ids),
             ('config_id.currency_id', '=', pos_config.currency_id.id)
-        ])
+        ]) & pos_config._get_paid_orders_config_domain()
         orders = self.search(paid_order_domain, limit=limit, offset=offset, order='create_date desc')
         PosOrderLineModel = self.env['pos.order.line']
         line_queries = [

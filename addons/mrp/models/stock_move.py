@@ -221,8 +221,10 @@ class StockMove(models.Model):
 
     @api.onchange('quantity', 'product_uom', 'picked')
     def _onchange_quantity(self):
-        if self.raw_material_production_id and self.product_uom and \
-            not float_is_zero(self.quantity, precision_rounding=self.product_uom.rounding) and self.product_uom.compare(self.product_uom_qty, self.quantity) != 0:
+        if (self.raw_material_production_id and self.product_uom
+            and not float_is_zero(self.quantity, precision_rounding=self.product_uom.rounding)
+            and (self.product_uom.compare(self.product_uom_qty, self.quantity)
+                 or self.product_uom.compare(self._origin.quantity, self.quantity))):
             self.manual_consumption = True
             self.picked = True
 
@@ -299,7 +301,7 @@ class StockMove(models.Model):
                 self = other_move + updated_product_move
         moves_to_update = False
         if self.env.context.get('force_manual_consumption') and 'quantity' in vals:
-            moves_to_update = self.filtered(lambda move: move.product_uom_qty != vals['quantity'])
+            moves_to_update = self.filtered(lambda move: move.product_uom.compare(move.quantity, vals['quantity']))
         if 'product_uom_qty' in vals and 'move_line_ids' in vals:
             # first update lines then product_uom_qty as the later will unreserve
             # so possibly unlink lines
@@ -572,16 +574,7 @@ class StockMove(models.Model):
 
     def _key_assign_picking(self):
         keys = super(StockMove, self)._key_assign_picking()
-        keys += (self.created_production_id,)
-        if self._feeds_raw_material_production():
-            keys += (self.production_group_id,)
-        return keys
-
-    def _feeds_raw_material_production(self):
-        """Whether this move directly or indirectly supplies components for a production
-        (i.e. ends up in a `raw_material_production_id`).
-        """
-        return bool(self.browse(self._rollup_move_dests()).raw_material_production_id)
+        return keys + (self.created_production_id, self.production_group_id)
 
     @api.model
     def _prepare_merge_moves_distinct_fields(self):
@@ -674,8 +667,6 @@ class StockMove(models.Model):
         return domain
 
     def _get_production_assignation_domain(self):
-        if not self._feeds_raw_material_production():
-            return []
         return [('production_group_id', '=', self.production_group_id.id)]
 
     def action_open_reference(self):

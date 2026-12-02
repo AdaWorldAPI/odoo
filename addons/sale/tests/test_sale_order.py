@@ -330,8 +330,8 @@ class TestSaleOrder(SaleCommon):
 
     def test_discount_rounding(self):
         """
-            Check the discount is properly rounded and the price subtotal
-            computed with this rounded discount
+            Check the discount is not rounded and the price subtotal
+            is computed with the discount as provided
         """
         sale_order = self.env['sale.order'].create({
             'partner_id': self.partner.id,
@@ -342,8 +342,8 @@ class TestSaleOrder(SaleCommon):
                 'discount': 74.246,
             })]
         })
-        self.assertEqual(sale_order.order_line.price_subtotal, 49.44, "Subtotal should be equal to 192 * (1 - 0.7425)")
-        self.assertEqual(sale_order.order_line.discount, 74.25)
+        self.assertEqual(sale_order.order_line.price_subtotal, 49.45, "Subtotal should be equal to 192 * (1 - 0.74246)")
+        self.assertEqual(sale_order.order_line.discount, 74.246)
 
     def test_tax_amount_rounding(self):
         """ Check order amounts are rounded according to settings """
@@ -448,6 +448,22 @@ class TestSaleOrder(SaleCommon):
         self.assertFalse(
             self.env['ir.cron.trigger'].search_count([('cron_id', '=', self.async_emails_cron.id)]),
             msg="The email should be sent synchronously when requested by the cron.",
+        )
+
+    def test_async_emails_payment_email_keeps_the_pending_email(self):
+        """ Test that a payment email does not replace the email that still waits. """
+        self.env['ir.config_parameter'].set_param('sale.async_emails', 'True')
+        payment_email_template = self.env.ref('sale.mail_template_sale_payment_executed')
+        self.sale_order._send_order_notification_mail(self.confirmation_email_template)
+
+        with patch.object(
+            self.registry['sale.order'], 'message_post_with_source', autospec=True,
+        ) as message_post_mock:
+            self.sale_order._send_order_notification_mail(payment_email_template)
+        message_post_mock.assert_not_called()
+        self.assertEqual(
+            self.sale_order.pending_email_template_id, self.confirmation_email_template,
+            msg="The confirmation email should keep waiting for the cron.",
         )
 
     def test_scheduled_mark_so_as_sent(self):
@@ -816,6 +832,50 @@ class TestSaleOrder(SaleCommon):
 
         self.assertEqual(so.order_line[0].price_unit, 1200)
         self.assertEqual(so.order_line[0].amount_to_invoice_at_date, 2400)
+
+    def test_copy_translations_reordered_lines(self):
+        """Duplicating an order keeps the translations of its lines on the matching lines,
+        even when the lines have been reordered."""
+        self.env['res.lang']._activate_lang('fr_FR')
+        note_field = self.env['ir.model.fields'].create({
+            'model_id': self.env['ir.model']._get_id('sale.order.line'),
+            'name': 'x_note',
+            'field_description': 'Note',
+            'ttype': 'char',
+            'translate': 'standard',
+        })
+        self.addCleanup(note_field.unlink)
+        order = self.env['sale.order'].create({
+            'partner_id': self.partner.id,
+            'order_line': [
+                Command.create({'product_id': self.product.id, 'sequence': 10, 'x_note': note})
+                for note in ('A', 'B', 'C')
+            ],
+        })
+        line_a, line_b, line_c = order.order_line.sorted('id')
+
+        # Move line C to the top, and trigger the reload
+        line_c.sequence = 5
+        order.invalidate_recordset(['order_line'])
+
+        expected_values = [
+            {"sequence": 5, "x_note": "C"},
+            {"sequence": 10, "x_note": "A"},
+            {"sequence": 10, "x_note": "B"},
+        ]
+        self.assertRecordValues(order.order_line, expected_values)
+
+        for line, note_FR in ((line_a, '1'), (line_b, '2'), (line_c, '3')):
+            line.with_context(lang='fr_FR').x_note = note_FR
+
+        copy = order.copy()
+        copy.invalidate_recordset(['order_line'])
+
+        self.assertRecordValues(copy.order_line, expected_values)
+        self.assertEqual(
+            copy.with_context(lang='fr_FR').order_line.mapped('x_note'),
+            ['3', '1', '2'],
+        )
 
 
 @tagged('post_install', '-at_install')

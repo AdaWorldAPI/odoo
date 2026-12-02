@@ -85,6 +85,7 @@ class AccountMoveLine(models.Model):
     is_storno = fields.Boolean(
         string="Company Storno Accounting",
         compute='_compute_is_storno', store=True, readonly=False, precompute=True,
+        copy=False,
         help="Utility field to express whether the journal item is subject to storno accounting",
     )
     sequence = fields.Integer(compute='_compute_sequence', store=True, readonly=False, precompute=True)
@@ -413,7 +414,7 @@ class AccountMoveLine(models.Model):
     )
     discount = fields.Float(
         string='Discount (%)',
-        digits='Discount',
+        min_display_digits='Discount',
         default=0.0,
     )
     tax_calculation_rounding_method = fields.Selection(
@@ -712,7 +713,7 @@ class AccountMoveLine(models.Model):
 
         return [('account_id', operator, value)]
 
-    @api.depends('move_id.is_storno', 'price_unit', 'quantity')
+    @api.depends('move_id.is_storno', 'display_type', 'price_unit', 'quantity')
     def _compute_is_storno(self):
         for line in self:
             if not line.company_id.account_storno:
@@ -721,7 +722,7 @@ class AccountMoveLine(models.Model):
 
             # For invoice lines, we want to set is_storno based on the sign of the line if the entire move is not storno (not refund)
             # This allows setting is_storno to true or false depending on quantity and price_unit
-            if not line.move_id.is_storno and line in line.move_id.invoice_line_ids and line.quantity * line.price_unit:
+            if not line.move_id.is_storno and line.move_id.is_invoice(True) and line.display_type == 'product' and line.quantity * line.price_unit:
                 line.is_storno = line.quantity * line.price_unit < 0
 
     @api.depends('move_id')
@@ -914,7 +915,7 @@ class AccountMoveLine(models.Model):
         for line in self:
             line.sequence = seq_map.get(line.display_type, 100)
 
-    @api.depends('quantity', 'discount', 'price_unit', 'tax_ids', 'currency_id', 'amount_currency')
+    @api.depends('quantity', 'discount', 'price_unit', 'tax_ids', 'currency_id', 'amount_currency', 'extra_tax_data')
     def _compute_totals(self):
         """ Compute 'price_subtotal' / 'price_total' outside of `_sync_tax_lines` because those values must be visible for the
         user on the UI with draft moves and the dynamic lines are synchronized only when saving the record.
@@ -1895,6 +1896,21 @@ class AccountMoveLine(models.Model):
                 ):
                     lines_to_unreconcile += line
                     st_lines_to_unreconcile += (line.matched_debit_ids.debit_move_id + line.matched_credit_ids.credit_move_id).statement_line_id
+
+            # A draft invoice must not stay reconciled with lines of another commercial partner
+            # once its partner changes.
+            if (
+                line.matching_number
+                and line.parent_state == 'draft'
+                and line.move_id.is_invoice(include_receipts=True)
+                and self.env['account.move']._field_will_change(line, vals, 'partner_id')
+            ):
+                new_commercial_partner = self.env['res.partner'].browse(vals['partner_id']).commercial_partner_id
+                partials = line.matched_debit_ids + line.matched_credit_ids
+                counterparts = (partials.debit_move_id | partials.credit_move_id) - line
+                if counterparts.partner_id.commercial_partner_id - new_commercial_partner:
+                    lines_to_unreconcile += line
+                    st_lines_to_unreconcile += counterparts.statement_line_id
 
         lines_to_unreconcile.remove_move_reconcile()
         for st_line in st_lines_to_unreconcile:
@@ -3580,7 +3596,7 @@ class AccountMoveLine(models.Model):
         Intended to be overriden in localization.
         """
         self.ensure_one()
-        return self.move_id.state == 'posted'
+        return self.move_id.state == 'posted' or self.move_id.payment_state == 'invoicing_legacy'
 
     def _get_aml_vals(self, hide_taxes):
         self.ensure_one()

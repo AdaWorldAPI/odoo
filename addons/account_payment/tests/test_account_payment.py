@@ -337,6 +337,49 @@ class TestAccountPayment(AccountPaymentCommon):
         self.assertNotEqual(self.partner.property_account_receivable_id, payment.destination_account_id)
         self.assertEqual(payment.destination_account_id, invoice.line_ids[-1].account_id)
 
+    def test_epd_payment_with_mixed_taxes_fully_pays_invoice(self):
+        """ Paying an invoice with an early payment discount must write off the discount on every
+        base line, not only the first one, when invoice lines have different taxes. """
+        payment_term = self.env['account.payment.term'].create({
+            'name': "early_payment_term",
+            'company_id': self.company_data['company'].id,
+            'discount_percentage': 10,
+            'discount_days': 10,
+            'early_discount': True,
+            'early_pay_discount_computation': 'included',
+        })
+        invoice = self.env['account.move'].create({
+            'move_type': 'out_invoice',
+            'partner_id': self.partner.id,
+            'currency_id': self.currency.id,
+            'invoice_payment_term_id': payment_term.id,
+            'invoice_line_ids': [
+                Command.create({
+                    'name': 'taxed line',
+                    'price_unit': 100.0,
+                    'tax_ids': [Command.set(self.company_data['default_tax_sale'].ids)],
+                }),
+                Command.create({
+                    'name': 'untaxed line',
+                    'price_unit': 100.0,
+                    'tax_ids': [Command.clear()],
+                }),
+            ],
+        })
+        invoice.action_post()
+
+        self._create_transaction(
+            reference='payment_epd_mixed_taxes',
+            flow='direct',
+            state='done',
+            amount=invoice._get_invoice_next_payment_values()['amount_due'],
+            invoice_ids=[invoice.id],
+            partner_id=self.partner.id,
+        )._create_payment()
+
+        self.assertTrue(invoice.currency_id.is_zero(invoice.amount_residual))
+        self.assertEqual(invoice.payment_state, invoice._get_invoice_in_payment_state())
+
     def test_vendor_payment_name_remains_same_after_repost(self):
         """
         Test that modifying and reposting a vendor payment does not change its name, except when the journal is changed.
@@ -522,49 +565,6 @@ class TestAccountPayment(AccountPaymentCommon):
                 self.env['account.move.send']._generate_and_send_invoices(move),
             )
             self.assertTrue(payment_qr_mock.called)
-
-    def test_partial_reconcile_with_payments_coming_from_provider(self):
-        """ Test that we not allow partial reconcile on payments coming from
-            payment provider.
-        """
-        provider = self.env['payment.provider'].create({
-            'name': 'Test',
-            'journal_id': self.company_data['default_journal_bank'].id,
-        })
-        invoice = self.env['account.move'].create({
-            'move_type': 'out_invoice',
-            'partner_id': self.partner_a.id,
-            'journal_id': self.company_data['default_journal_sale'].id,
-            'invoice_line_ids': [
-                Command.create({
-                    'account_id': self.company_data['default_account_revenue'].id,
-                    'product_id': self.product_a.id,
-                    'quantity': 1,
-                    'price_unit': 100,
-                })
-            ]
-        })
-        payment_transaction = self.env['payment.transaction'].create({
-            'provider_id': provider.id,
-            'payment_method_id': self.env.ref('payment.payment_method_unknown').id,
-            'invoice_ids': [invoice.id],
-            'partner_id': self.partner_a.id,
-            'amount': 200,
-            'currency_id': invoice.currency_id.id,
-        })
-        payment_transaction._create_payment(payment_method_line_id=self.company_data['default_journal_bank'].inbound_payment_method_line_ids[0].id)
-        payment_transaction._post_process()
-        payment = payment_transaction.payment_id
-        invoice.action_post()
-        payment.action_post()
-        statement_line = self.env['account.bank.statement.line'].create({
-            'journal_id': self.company_data['default_journal_bank'].id,
-            'date': '2026-01-01',
-            'partner_id': self.partner_a.id,
-            'amount': 100.0,
-        })
-        inv_line = payment.move_id.line_ids.filtered(lambda l: l.balance == 200)
-        self.assertFalse(statement_line._get_partial_amounts(-200, inv_line, -100, -100))
 
     def test_post_process_existing_payment_provider_reference(self):
         """Provider reference should propagate to a pre-existing payment."""

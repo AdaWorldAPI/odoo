@@ -14,6 +14,7 @@ import {
     isEmptyTextNode,
     isSelfClosingElement,
     isTextNode,
+    isVisible,
     isVisibleTextNode,
     isZwnbsp,
     isZWS,
@@ -172,14 +173,40 @@ export class FormatPlugin extends Plugin {
         ],
         /** Handlers */
         beforeinput_handlers: withSequence(20, this.onBeforeInput.bind(this)),
-        clean_for_save_handlers: this.cleanForSave.bind(this),
+        clean_for_save_handlers: [
+            this.cleanForSave.bind(this),
+            // Runs last, so the other handlers can still read data-oe-zws-empty-inline.
+            withSequence(Infinity, this.removeEmptyInlineZWS.bind(this)),
+        ],
         normalize_handlers: this.normalize.bind(this),
+        // Runs before the history starts, so the ZWS is not recorded.
+        start_edition_handlers: withSequence(5, this.fillEmptyInlines.bind(this)),
         selectionchange_handlers: this.removeEmptyInlineElement.bind(this),
         before_set_tag_handlers: this.removeFontSizeFormat.bind(this),
         before_insert_processors: this.unwrapEmptyFormat.bind(this),
 
         intangible_char_for_keyboard_navigation_predicates: (_, char) => char === "\u200b",
     };
+
+    fillEmptyInlines() {
+        // Give the elements saved empty with data-oe-zws-empty-inline, and the
+        // empty inline fields, a ZWS so the cursor can go in, if they are
+        // editable.
+        for (const element of selectElements(
+            this.editable,
+            "[data-oe-zws-empty-inline]:empty, [data-oe-field]"
+        )) {
+            if (!element.isContentEditable) {
+                continue;
+            }
+            if (element.hasAttribute("data-oe-zws-empty-inline")) {
+                // fillEmpty skips elements that already have the attribute.
+                element.append(this.document.createTextNode("\u200B"));
+            } else if (!isVisible(element) && !isBlock(element)) {
+                fillEmpty(element);
+            }
+        }
+    }
 
     /**
      * @param {string[]} formats
@@ -583,6 +610,14 @@ export class FormatPlugin extends Plugin {
         this.mergeAdjacentInlines(root, { preserveSelection });
     }
 
+    removeEmptyInlineZWS({ root, preserveSelection = false } = {}) {
+        // The ZWS is only needed while editing, so don't save it. The attribute
+        // is kept so the ZWS is put back on load.
+        for (const element of selectElements(root, "[data-oe-zws-empty-inline]")) {
+            this.cleanZWS(element, { preserveSelection });
+        }
+    }
+
     removeEmptyInlineElement(selectionData) {
         const { anchorNode } = selectionData.editableSelection;
         const blockEl = closestBlock(anchorNode);
@@ -616,7 +651,12 @@ export class FormatPlugin extends Plugin {
             this.cleanZWS(element, { preserveSelection });
             return;
         }
-        if (this.getResource("unremovable_node_predicates").some((p) => p(element))) {
+        // Removing the element would also remove the unremovable nodes inside it.
+        if (
+            [element, ...descendants(element)].some((node) =>
+                this.getResource("unremovable_node_predicates").some((p) => p(node))
+            )
+        ) {
             return;
         }
         if (

@@ -108,6 +108,10 @@ class ResPartner(models.Model):
     vat = fields.Char(inverse="_inverse_vat", store=True)
 
     @api.model
+    def _commercial_fields(self):
+        return super()._commercial_fields() + ['vies_valid']
+
+    @api.model
     def _run_vat_checks(self, country, vat, partner_name='', validation='error'):
         """ OVERRIDE """
         if not country or not vat:
@@ -720,11 +724,7 @@ class ResPartner(models.Model):
         )
 
     def check_vat_uz(self, vat):
-        if not vat.isdigit():
-            return False
-        if self.is_company:
-            return len(vat) == 9
-        return len(vat) == 14
+        return vat.isdigit() and len(vat) in (9, 14)
 
     def check_vat_ve(self, vat):
         # https://tin-check.com/en/venezuela/

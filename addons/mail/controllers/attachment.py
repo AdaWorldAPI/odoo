@@ -53,6 +53,9 @@ class AttachmentController(ThreadController):
         thread = self._get_thread_with_access_for_post(thread_model, thread_id, **kwargs)
         if not thread:
             raise NotFound()
+        partner, guest = request.env["res.partner"]._get_current_persona()
+        if thread_model == "discuss.channel" and not partner and not guest:
+            raise NotFound()
         vals = {
             "name": ufile.filename,
             "raw": ufile.read(),
@@ -104,7 +107,8 @@ class AttachmentController(ThreadController):
             [("attachment_ids", "in", attachment.ids)], limit=1)
         if not attachment or not attachment._has_attachments_ownership([access_token]):
             if not attachment or not (
-                attachment.has_access("read") or self._get_message_with_access(message.id)
+                attachment.has_access("read")
+                or (message and message.sudo(False).has_access("read"))
             ):
                 partner, guest = request.env["res.partner"]._get_current_persona()
                 if target := partner or guest:
@@ -124,7 +128,8 @@ class AttachmentController(ThreadController):
                                 exc_info=True,
                             )
 
-            raise NotFound()
+                raise NotFound()
+            raise AccessError(self.env._("You are not allowed to delete this attachment."))
         # sudo: ir.attachment: access is validated with _has_attachments_ownership
         attachment.sudo()._delete_and_notify(message)
 
@@ -136,6 +141,7 @@ class AttachmentController(ThreadController):
         """
         ids_list = list(map(int, file_ids.split(',')))
         attachments = request.env['ir.attachment'].browse(ids_list)
+        attachments.check_access('read')
         return self._make_zip(zip_name, attachments)
 
     @http.route(

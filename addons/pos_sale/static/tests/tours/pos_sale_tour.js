@@ -6,6 +6,7 @@ import * as TicketScreen from "@point_of_sale/../tests/pos/tours/utils/ticket_sc
 import * as PosSale from "@pos_sale/../tests/tours/utils/pos_sale_utils";
 import * as Dialog from "@point_of_sale/../tests/generic_helpers/dialog_util";
 import * as Numpad from "@point_of_sale/../tests/generic_helpers/numpad_util";
+import * as SelectionPopup from "@point_of_sale/../tests/generic_helpers/selection_popup_util";
 import * as Order from "@point_of_sale/../tests/generic_helpers/order_widget_util";
 import * as Utils from "@point_of_sale/../tests/generic_helpers/utils";
 import { registry } from "@web/core/registry";
@@ -242,6 +243,17 @@ registry.category("web_tour.tours").add("PoSSaleOrderWithDownpayment", {
             PosSale.settleNthOrder(1),
             ProductScreen.selectedOrderlineHas("Down Payment (POS)"),
             ProductScreen.totalAmountIs(980.0),
+        ].flat(),
+});
+
+registry.category("web_tour.tours").add("test_settle_so_without_downpayment_product", {
+    steps: () =>
+        [
+            Chrome.startPoS(),
+            Dialog.confirm("Open Register"),
+            PosSale.selectNthOrder(1),
+            SelectionPopup.has("Settle the order", { run: "click" }),
+            Dialog.is({ title: "No down payment product" }),
         ].flat(),
 });
 
@@ -805,5 +817,46 @@ registry.category("web_tour.tours").add("test_full_down_payment_so_still_listed"
                 content: "The fully down paid sale order is still listed",
                 trigger: ".modal .o_data_row td:contains('Full Down Payment SO')",
             },
+        ].flat(),
+});
+
+const settleSaleOrderByName = (name) => [
+    ...ProductScreen.clickControlButton("Quotation/Order"),
+    {
+        content: `Select the sale order ${name}`,
+        trigger: `.modal .o_data_row td:contains('${name}')`,
+        run: "click",
+    },
+    {
+        content: "Settle the order",
+        trigger: ".selection-item:contains('Settle the order')",
+        run: "click",
+    },
+];
+
+registry.category("web_tour.tours").add("test_zero_and_negative_so_listed", {
+    steps: () =>
+        [
+            Chrome.startPoS(),
+            Dialog.confirm("Open Register"),
+            settleSaleOrderByName("Negative SO"),
+            ProductScreen.totalAmountIs("-10.00"),
+            ProductScreen.clickPayButton(),
+            PaymentScreen.clickPaymentMethod("Bank"),
+            PaymentScreen.clickValidate(),
+            ReceiptScreen.clickNextOrder(),
+            settleSaleOrderByName("Return SO"),
+            ProductScreen.totalAmountIs("-10.00"),
+            ProductScreen.clickPayButton(),
+            PaymentScreen.clickPaymentMethod("Cash"),
+            PaymentScreen.clickValidate(),
+            ReceiptScreen.clickNextOrder(),
+            settleSaleOrderByName("Zero SO"),
+            ProductScreen.totalAmountIs("0.00"),
+            ProductScreen.clickPayButton(),
+            PaymentScreen.clickValidate(),
+            ReceiptScreen.clickNextOrder(),
+            // The settled sale orders are no longer listed
+            PosSale.checkOrdersListEmpty(),
         ].flat(),
 });

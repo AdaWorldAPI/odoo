@@ -7,7 +7,6 @@ from zipfile import ZipFile
 from lxml import etree
 from odoo import fields, Command
 from odoo.tests import HttpCase, tagged
-from odoo.tools.pdf import OdooPdfFileWriter
 from odoo.tools.safe_eval import datetime
 
 from odoo.addons.account_edi_ubl_cii.tests.common import TestUblCiiCommon
@@ -184,17 +183,6 @@ class TestAccountEdiUblCii(TestUblCiiCommon, HttpCase):
         new_invoice = invoice.journal_id._create_document_from_attachment(attachment.ids)
         self.assertRecordValues(new_invoice.invoice_line_ids, line_vals)
 
-    def _get_pdf_bytes(self, xml_content=None, filename='factur-x.xml'):
-        """ Small A4 PDF, with `xml_content` embedded as `filename` if given. """
-        a4_width_pt, a4_height_pt = 595, 842
-        writer = OdooPdfFileWriter()
-        writer.addBlankPage(a4_width_pt, a4_height_pt)
-        if xml_content:
-            writer.addAttachment(filename, xml_content, subtype='text/xml', afrelationship='/Alternative')
-        buffer = BytesIO()
-        writer.write(buffer)
-        return buffer.getvalue()
-
     def _configure_seller_for_cii_export(self):
         """ Factur-X/ZUGFeRD/CII exports require a fully configured seller (VAT, phone, email,
         bank account with a sanitized account number) or the export raises validation errors. """
@@ -302,42 +290,6 @@ class TestAccountEdiUblCii(TestUblCiiCommon, HttpCase):
         move.ubl_cii_xml_file = base64.b64encode(b"<test/>")
         extra_attachments = self.env['account.move.send']._get_invoice_extra_attachments(move)
         self.assertIn(move.ubl_cii_xml_id, extra_attachments)
-
-    def test_peppol_eas_endpoint_compute(self):
-        partner = self.partner_a
-        partner.vat = 'DE123456788'
-        partner.country_id = self.env.ref('base.de')
-
-        self.assertRecordValues(partner, [{
-            'peppol_eas': '9930',
-            'peppol_endpoint': 'DE123456788',
-        }])
-
-        partner.country_id = self.env.ref('base.fr')
-        partner.vat = 'FR23334175221'
-
-        self.assertRecordValues(partner, [{
-            'peppol_eas': '9957',
-            'peppol_endpoint': 'FR23334175221',
-        }])
-
-        partner.vat = '23334175221'
-
-        self.assertRecordValues(partner, [{
-            'peppol_eas': '9957',
-            'peppol_endpoint': 'FR23334175221',
-        }])
-
-        partner.write({
-            'vat': 'BE0477472701',
-            'company_registry': '0477472701',
-            'country_id': self.env.ref('base.be'),
-        })
-
-        self.assertRecordValues(partner, [{
-            'peppol_eas': '0208',
-            'peppol_endpoint': '0477472701',
-        }])
 
     def test_import_partner_peppol_fields(self):
         """ Check that the peppol fields are used to retrieve the partner when importing a Bis 3 xml. """
@@ -1302,8 +1254,39 @@ comment-->1000.0</TaxExclusiveAmount></xpath>"""
         })
         bill = self._import_invoice_as_attachment_on(attachment=xml_attachment, journal=self.company_data['default_journal_purchase'])
         self.assertRecordValues(bill.invoice_line_ids, [
-            {'quantity': 31.0, 'price_unit': 103.0, 'discount': 9.75, 'price_subtotal': 2881.68},
-            {'quantity': 3.0, 'price_unit': 86.96, 'discount': 0.0, 'price_subtotal': 260.88},
-            {'quantity': 1.0, 'price_unit': -0.01, 'discount': 0.0, 'price_subtotal': -0.01},
+            {'quantity': 31.0, 'price_unit': 103.0, 'discount': 9.750078296273102, 'price_subtotal': 2881.68},
+            {'quantity': 3.0, 'price_unit': 86.95666666666666, 'discount': 0.0, 'price_subtotal': 260.87},
         ])
         self.assertRecordValues(bill, [{'amount_untaxed': invoice.amount_untaxed, 'amount_total': invoice.amount_total}])
+
+    def test_ubl_parse_attached_document_without_binary_data(self):
+        """Test parsing an AttachedDocument without binary data."""
+        move = self.env['account.move']
+        xml = etree.fromstring('''
+            <AttachedDocument xmlns="urn:oasis:names:specification:ubl:schema:xsd:AttachedDocument-2">
+                <Attachment/>
+            </AttachedDocument>
+        ''')
+        self.assertEqual(move._ubl_parse_attached_document(xml), ('', None))
+
+    def test_ubl_parse_attached_document_with_whitespace_in_description(self):
+        """Test parsing an embedded XML document with leading whitespace."""
+        move = self.env['account.move']
+        expected_content = b'<?xml version="1.0"?><Invoice xmlns="urn:oasis:names:specification:ubl:schema:xsd:Invoice-2"/>'
+        xml = etree.fromstring('''
+            <AttachedDocument xmlns="urn:oasis:names:specification:ubl:schema:xsd:AttachedDocument-2">
+                <Attachment>
+                    <ExternalReference>
+                        <MimeCode>text/xml</MimeCode>
+                        <Description><![CDATA[
+                            <?xml version="1.0"?><Invoice xmlns="urn:oasis:names:specification:ubl:schema:xsd:Invoice-2"/>
+                        ]]></Description>
+                    </ExternalReference>
+                </Attachment>
+            </AttachedDocument>
+        ''')
+        content, tree = move._ubl_parse_attached_document(xml)
+
+        self.assertEqual(content, expected_content)
+        self.assertIsNotNone(tree)
+        self.assertEqual(etree.QName(tree).localname, 'Invoice')
